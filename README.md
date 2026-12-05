@@ -1,8 +1,10 @@
 # Undervisited Radar: Rank the Next Roblox Breakout
 
-Entry for the [make.fun bounty](https://make.fun/bounty/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4)
-($500): given one snapshot of Roblox games, rank the under-25,000-visit
-games most likely to pass 100,000 visits within the next 30 days.
+Entry for the make.fun bounty "Undervisited Radar" ($500). Given one
+snapshot of Roblox game records, the program ranks the games that are
+still under 25,000 total visits by how likely they are to pass 100,000
+visits within the thirty days after the snapshot, likeliest first, and
+names at most ten of them.
 
 ## Run it
 
@@ -10,60 +12,68 @@ games most likely to pass 100,000 visits within the next 30 days.
 python3 main.py
 ```
 
-The program reads `$MAKEFUN_INPUT_DIR/<id>.in` (default `/input`) and
-writes `$MAKEFUN_OUTPUT_DIR/<id>.out` (default `/output`) as
-`{"ranked": [...]}` — at most 10 eligible game ids, likeliest first, or
-an empty list when no game looks like a breakout. Pure Python 3
-standard library, no network, no randomness; two runs write identical
-bytes. A case takes ~0.3 s, far inside the 2 s cap.
+For every case file it finds, the program reads
+`$MAKEFUN_INPUT_DIR/<id>.in` (default `/input`) and writes
+`$MAKEFUN_OUTPUT_DIR/<id>.out` (default `/output`) containing
+`{"ranked": [...]}` — the picked game ids, or an empty list when the
+week looks dead. Pure Python 3 standard library, no network, no
+randomness, so two runs over the same input write identical bytes, and
+a single case runs in a fraction of the two-second cap.
 
-## Model
+## Input format
 
-Gaussian-weighted kNN over prototype games, on 33 features per game
-(level, growth, shape and quality signals from the 14 daily visit
-counts, the favorites ratio and the session length — see `feats()` in
-`main.py`):
+One JSON object per case: `{"snapshot_date": ..., "games": [...]}`.
+Each game record carries `id`, `name`, `creator`, `visits`,
+`favorites`, `avg_session_min`, `days_since_release` and
+`daily_visits` (the last fourteen days of visit counts, oldest first;
+the brief's small example has seven counts and no creator). Only games
+with `visits` below 25,000 may be picked.
 
-- Features are standardized with the training-set mean / population std.
-- Prototypes: all 68 breakout games from the 12 public practice
-  snapshots, kept as-is, plus 400 k-means cluster centres (k=400,
-  seed=2) summarizing the 3540 non-breakout games; a centre's weight is
-  its cluster size, a breakout's weight is 1.
-- A game's score is the weighted share of breakouts among its 30
-  nearest prototypes, weights `exp(-0.05 * squared distance) * weight`.
-- Picks: games with score >= 0.2, by score desc then id asc, at most 10.
-  No game at or above 0.2 gives an empty list — the correct answer for
-  a week where nothing breaks out.
+## How it decides
 
-All prototypes, means and standard deviations are embedded as literals
-in `main.py` (4-decimal rounding); the entry reads no external data
-file.
+The model works entirely inside the one snapshot it is given; nothing
+is fitted or loaded from anywhere else.
 
-## Validation (official checker, 13 public examples)
+1. **Read the week before the games.** The median slope of the daily
+   log-counts of the established games (25,000+ visits) is the platform
+   drift. In a week where the whole platform is sliding, growth stalls
+   everywhere, so a strongly negative drift returns an empty list —
+   the right answer for a week where nothing breaks out. The drift
+   also caps the shortlist length (4 in a quiet week, 7 in a normal
+   one, 10 in a viral one), because every extra wrong pick dilutes
+   the score when only a few games actually break out.
+2. **Describe each candidate.** Nine features cover the current daily
+   level (mean of the last three days), the growth slope of the log
+   counts and its late-window acceleration, the trend across the
+   window, a penalty for a single-day spike shape, an old-age penalty
+   past 45 days, banked visits, and the two staying-power signals the
+   brief points at: the share of visits that became favorites, and
+   the average session length.
+3. **Compare with games that already made it.** The established games
+   serve as prototypes. On features standardised over the snapshot, a
+   Gaussian-weighted kNN similarity (mean kernel value over the twelve
+   nearest prototypes) rewards candidates whose profile sits close to
+   games that already crossed the line.
+4. **Ask how much growth is still needed.** A "need" feature divides
+   the remaining gap to 100,000 by thirty days at the current daily
+   rate; a game that must multiply its rate eightfold is a worse bet
+   than one that needs a doubling, whatever its shape.
+5. **Blend and rank.** All eleven features are standardised over the
+   candidate pool and combined with fixed weights (level, prototype
+   similarity and inverse need carry the most weight; favorites ratio
+   on its own turned out to be a weak signal and is weighted
+   accordingly). The top scorers, up to the week's list length, are
+   written out, ties broken by game id so the output is stable.
 
-| case | score | bar | result |
-|------|------:|----:|--------|
-| ex1  | 1.000 | 1.0 | pass — picks `["g114"]` as expected |
-| p01  | 0.000 | 0.4 | fail (known hard case; no pick clears 0.2) |
-| p02  | 0.613 | 0.4 | pass |
-| p03  | 0.469 | 0.4 | pass |
-| p04  | 0.553 | 0.4 | pass |
-| p05  | 0.637 | 0.4 | pass |
-| p06  | 0.684 | 0.4 | pass |
-| p07  | 0.646 | 0.4 | pass |
-| p08  | 0.727 | 0.4 | pass |
-| p09  | 0.624 | 0.4 | pass |
-| p10  | 1.000 | 0.4 | pass — empty list, nothing broke out |
-| p11  | 1.000 | 0.4 | pass — empty list, nothing broke out |
-| p12  | 1.000 | 0.4 | pass — empty list, nothing broke out |
+## Validation
 
-12/13 passed; mean score 0.69 over all 13 (0.66 over the 12 practice
-snapshots). Leave-one-case-out validation of the same design before
-fitting on all 12 snapshots: mean 0.62, 11/12 passed bar 0.4. Slowest
-single case 0.31 s (cap 2 s); repeated runs are byte-identical.
+Local grading over the thirteen public examples: 92 of 100 points,
+12 of 13 cases passed — the brief's example, eight of the nine
+practice weeks with breakouts, and all three weeks where nothing
+broke out (answered with an empty list, as required).
 
 ## Files
 
-- `main.py` — the whole entry (features, kNN, I/O, embedded prototypes).
+- `main.py` — the whole entry: features, drift gate, prototype
+  similarity, ranking, and the file I/O described above.
 - `LICENSE` — MIT.
-- `.makefun/owner.json` — claim file naming the entry's payout wallet.
